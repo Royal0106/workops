@@ -22,6 +22,7 @@ RUN npx prisma generate && npm run build && npm prune --omit=dev
 # ---- 3. Runtime -----------------------------------------------------------------------
 FROM node:22-bookworm-slim AS runtime
 ENV NODE_ENV=production
+RUN apt-get update -y && apt-get install -y --no-install-recommends openssl ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=backend --chown=node:node /app/backend/node_modules ./node_modules
 COPY --from=backend --chown=node:node /app/backend/dist ./dist
