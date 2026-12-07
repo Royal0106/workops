@@ -1,0 +1,154 @@
+// WorkOps database schema (PostgreSQL, Prisma 7).
+//
+// Multi-tenancy model: shared database + shared schema, `companyId` is the tenant key.
+// Cross-company relationships are made impossible at the database level with
+// COMPOSITE foreign keys, e.g. Property(companyId, customerId) -> Customer(companyId, id).
+// A property can therefore only reference a customer that has the SAME companyId.
+//
+// Constraints that Prisma cannot express (CHECK constraints and triggers)
+// live in the hand-written SQL migrations under prisma/migrations/.
+
+generator client {
+  provider     = "prisma-client"
+  output       = "../src/generated/prisma"
+  moduleFormat = "cjs"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  CORPORATE_ADMIN
+  COMPANY_ADMIN
+  TECHNICIAN
+}
+
+enum WorkOrderStatus {
+  NEW
+  SCHEDULED
+  IN_PROGRESS
+  COMPLETED
+}
+
+enum WorkOrderPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+model Company {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @unique
+  description String?
+  isActive    Boolean  @default(true)
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  users      User[]
+  customers  Customer[]
+  properties Property[]
+  workOrders WorkOrder[]
+
+  @@map("companies")
+}
+
+model User {
+  id           String   @id @default(uuid()) @db.Uuid
+  // NULL only for CORPORATE_ADMIN (enforced by CHECK constraint users_company_required_for_role).
+  companyId    String?  @db.Uuid
+  fullName     String
+  // Unique index also serves as the User.email lookup index (stored lower-case, see CHECK).
+  email        String   @unique
+  passwordHash String
+  role         UserRole
+  isActive     Boolean  @default(true)
+  createdAt    DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt    DateTime @updatedAt @db.Timestamptz(3)
+
+  company           Company?    @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  assignedWorkOrders WorkOrder[] @relation("AssignedTechnician")
+  createdWorkOrders  WorkOrder[] @relation("CreatedBy")
+
+  // Target of the composite FK WorkOrder(companyId, assignedTechnicianId).
+  // Leading companyId column also serves as the User.companyId index.
+  @@unique([companyId, id], map: "users_companyId_id_key")
+  @@index([companyId, role])
+  @@map("users")
+}
+
+model Customer {
+  id        String   @id @default(uuid()) @db.Uuid
+  companyId String   @db.Uuid
+  fullName  String
+  email     String?
+  phone     String?
+  address   String?
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @db.Timestamptz(3)
+
+  company    Company    @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  properties Property[]
+
+  // Target of the composite FK Property(companyId, customerId); also the Customer.companyId index.
+  @@unique([companyId, id], map: "customers_companyId_id_key")
+  @@map("customers")
+}
+
+model Property {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @db.Uuid
+  customerId  String   @db.Uuid
+  name        String
+  address     String
+  city        String?
+  state       String?
+  postalCode  String?
+  description String?  @db.Text
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  company    Company     @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  // COMPOSITE FK: the customer must belong to the same company as the property.
+  customer   Customer    @relation(fields: [companyId, customerId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict, map: "properties_company_customer_fkey")
+  workOrders WorkOrder[]
+
+  // Target of the composite FK WorkOrder(companyId, propertyId); also the Property.companyId index.
+  @@unique([companyId, id], map: "properties_companyId_id_key")
+  @@index([customerId])
+  @@map("properties")
+}
+
+model WorkOrder {
+  id                   String            @id @default(uuid()) @db.Uuid
+  companyId            String            @db.Uuid
+  propertyId           String            @db.Uuid
+  assignedTechnicianId String?           @db.Uuid
+  createdById          String            @db.Uuid
+  title                String
+  description          String            @db.Text
+  status               WorkOrderStatus   @default(NEW)
+  priority             WorkOrderPriority @default(MEDIUM)
+  scheduledDate        DateTime?         @db.Date
+  technicianNotes      String?           @db.Text
+  completionNotes      String?           @db.Text
+  completedAt          DateTime?         @db.Timestamptz(3)
+  createdAt            DateTime          @default(now()) @db.Timestamptz(3)
+  updatedAt            DateTime          @updatedAt @db.Timestamptz(3)
+
+  company            Company  @relation(fields: [companyId], references: [id], onDelete: Restrict, onUpdate: Restrict)
+  // COMPOSITE FK: the property must belong to the same company as the work order.
+  property           Property @relation(fields: [companyId, propertyId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict, map: "work_orders_company_property_fkey")
+  // COMPOSITE FK: the technician must belong to the same company. Postgres' default
+  // MATCH SIMPLE skips the check when assignedTechnicianId IS NULL (= unassigned).
+  assignedTechnician User?    @relation("AssignedTechnician", fields: [companyId, assignedTechnicianId], references: [companyId, id], onDelete: Restrict, onUpdate: Restrict, map: "work_orders_company_technician_fkey")
+  createdBy          User     @relation("CreatedBy", fields: [createdById], references: [id], onDelete: Restrict, onUpdate: Restrict)
+
+  // (companyId, status) also serves as the WorkOrder.companyId index.
+  @@index([companyId, status])
+  @@index([companyId, scheduledDate])
+  @@index([assignedTechnicianId, status])
+  @@index([propertyId])
+  @@map("work_orders")
+}

@@ -1,0 +1,11 @@
+**/node_modules
+**/dist
+**/*.tsbuildinfo
+**/.env
+**/.env.*
+!**/.env.example
+backend/src/generated
+.git
+scripts
+*.md
+prompt.txt

@@ -1,0 +1,51 @@
+# Local development database (and optional containerised app).
+#   cp .env.example .env        # then set real local values
+#   docker compose up -d        # PostgreSQL only
+#   docker compose --profile app up -d --build   # PostgreSQL + the production app image
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:?set POSTGRES_USER in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-workops}
+      TZ: UTC
+      PGTZ: UTC
+    ports:
+      # Bound to localhost only: the database is never exposed on the network.
+      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - workops_pgdata:/var/lib/postgresql/data
+      # Runs once on first initialisation: creates the separate <db>_test database.
+      - ./docker/postgres/init-test-db.sh:/docker-entrypoint-initdb.d/10-init-test-db.sh:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  app:
+    profiles: ["app"]
+    build: .
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Inside Compose the database host is the SERVICE NAME, not localhost.
+      DATABASE_URL: postgresql://${POSTGRES_USER}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-workops}
+      JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      JWT_EXPIRES_IN: ${JWT_EXPIRES_IN:-1h}
+      APP_ORIGIN: ${APP_ORIGIN_DOCKER:-http://localhost:3000}
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-false}
+      DEMO_USER_PASSWORD: ${DEMO_USER_PASSWORD:-}
+      # Local container serves plain HTTP; real deployments terminate HTTPS at the proxy.
+      COOKIE_SECURE: "false"
+    ports:
+      - "127.0.0.1:3000:3000"
+
+volumes:
+  workops_pgdata:
